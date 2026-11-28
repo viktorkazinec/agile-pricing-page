@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Agile">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icon.png">
+<title>Agile prices</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface: #ffffff;
+    --text: #1a1a1a;
+    --text-2: #6b6b6b;
+    --grid: #e6e6e6;
+    --axis: #c4c4c4;
+    --import: #6b3cf0;
+    --export: #e0369e;
+    --tip-bg: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --surface: #191919;
+      --text: #efefef;
+      --text-2: #9c9c9c;
+      --grid: #2e2e2e;
+      --axis: #4a4a4a;
+      --import: #9a7bff;
+      --export: #f060b8;
+      --tip-bg: #242424;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--surface); color: var(--text);
+    font: 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 900px; margin: 0 auto; height: 100dvh; display: flex; flex-direction: column;
+    padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)); }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  #updated { color: var(--text-2); font-size: 13px; margin: 2px 0 8px; }
+  #legend { display: flex; gap: 16px; font-size: 13px; margin-bottom: 4px; }
+  #legend span::before { content: ""; display: inline-block; width: 14px; height: 2px;
+    vertical-align: middle; margin-right: 6px; background: var(--c); }
+  #wrap { position: relative; flex: 1 1 auto; min-height: 260px; max-height: 520px; touch-action: pan-y; }
+  #wrap svg { display: block; width: 100%; height: 100%; }
+  #msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    text-align: center; color: var(--text-2); padding: 16px; pointer-events: none; }
+  #tip { position: absolute; top: 30px; display: none; pointer-events: none; font-size: 13px;
+    background: var(--tip-bg); border: 1px solid var(--axis); border-radius: 6px; padding: 6px 8px;
+    white-space: nowrap; box-shadow: 0 2px 6px rgba(0,0,0,.12); }
+  #tip b { font-weight: 600; }
+  #tip i { display: inline-block; width: 10px; height: 2px; vertical-align: middle;
+    margin-right: 6px; background: var(--c); }
+  #test { display: none; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
+  #test button { font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 6px;
+    border: 1px solid var(--axis); background: var(--surface); color: var(--text); cursor: pointer; }
+  #test button.on { border-color: var(--import); color: var(--import); }
+  .axis { fill: var(--text-2); font-size: 11px; }
+  .day { fill: var(--text); font-size: 12px; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <div id="test"></div>
+  <h1>Octopus Agile · Southern (H)</h1>
+  <div id="updated">Loading…</div>
+  <div id="legend">
+    <span style="--c: var(--import)">Import</span>
+    <span style="--c: var(--export)">Export</span>
+  </div>
+  <div id="wrap">
+    <svg id="chart" role="img" aria-label="Agile import and export prices by half hour"></svg>
+    <div id="tip"></div>
+    <div id="msg"></div>
+  </div>
+</main>
+
+<script>
+// Agile Pricing Page, version 2
+// DEMO = true uses made-up prices and shows test buttons. Set it to false for the live page.
+const DEMO = false;
+
+const API = "https://api.octopus.energy/v1";
+const REGION = "H";
+const EXPORT_PRODUCT = "AGILE-OUTGOING-19-05-13";
+const IMPORT_FALLBACK = "AGILE-24-10-01";
+const TZ = "Europe/London";
+const HALF = 1800000, HOUR = 3600000;
+
+const TESTS = [
+  ["Sat 06:00", "2026-11-28T06:00:00Z"],
+  ["Sat 12:00", "2026-11-28T12:00:00Z"],
+  ["Sat 18:00", "2026-11-28T18:00:00Z"],
+  ["Sun 00:00", "2026-11-29T00:00:00Z"],
+];
+
+const $ = (id) => document.getElementById(id);
+const fmtTime = (ms) => new Date(ms).toLocaleTimeString("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const fmtDay  = (ms) => new Date(ms).toLocaleDateString("en-GB", { timeZone: TZ, weekday: "short" });
+
+function londonParts(ms) {
+  const f = new Intl.DateTimeFormat("en-GB", { timeZone: TZ, year: "numeric", month: "2-digit",
+    day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short" });
+  const p = Object.fromEntries(f.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
+  return { y: +p.year, m: +p.month, d: +p.day, h: +p.hour, mi: +p.minute, wd: p.weekday };
+}
+function londonToMs(y, m, d, h) {
+  const guess = Date.UTC(y, m - 1, d, h);
+  const p = londonParts(guess);
+  return guess - (Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi) - guess);
+}
+// Demo only: the end of the latest update, if updates arrive at 16:00.
+function ruleEnd(ms) {
+  const p = londonParts(ms);
+  return londonToMs(p.y, p.m, p.h >= 16 ? p.d + 1 : p.d, 23);
+}
+
+// ---------- Data: demo ----------
+function demoPrice(t) {
+  const p = londonParts(t);
+  const h = p.h + p.mi / 60;
+  const day = { Thu: 1.0, Fri: 1.08, Sat: 0.92, Sun: 0.85 }[p.wd] ?? 1;
+  let v = 18 + 4 * Math.sin((h - 9) / 24 * 2 * Math.PI);
+  if (h >= 16 && h < 19) v += 14;          // evening peak
+  if (h >= 1 && h < 5) v -= 7;             // overnight low
+  if (h >= 11 && h < 15) v -= 4;           // midday solar dip
+  if (p.wd === "Sun" && h >= 2 && h < 5) v -= 14;  // windy night: negative prices
+  const noise = Math.sin(t / HALF * 12.9898) * 43758.5453 % 1;
+  v = v * day + noise * 2.5;
+  return { imp: +v.toFixed(2), exp: +(v * 0.55 - 1).toFixed(2) };
+}
+function demoData(now) {
+  const end = ruleEnd(now), start = end - 48 * HOUR;
+  const imp = new Map(), exp = new Map();
+  for (let t = start; t < end; t += HALF) {
+    const v = demoPrice(t);
+    imp.set(t, v.imp); exp.set(t, v.exp);
+  }
+  return { imp, exp, start, end };
+}
+
+// ---------- Data: live ----------
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+async function findImportProduct() {
+  try {
+    let url = `${API}/products/?brand=OCTOPUS_ENERGY&is_business=false`;
+    const found = [];
+    while (url) {
+      const j = await getJSON(url);
+      for (const p of j.results) {
+        if (p.code.startsWith("AGILE-") && !p.code.includes("OUTGOING") && p.direction === "IMPORT") found.push(p);
+      }
+      url = j.next ? j.next.replace(/^http:/, "https:") : null;
+    }
+    found.sort((a, b) => new Date(b.available_from) - new Date(a.available_from));
+    return found.length ? found[0].code : IMPORT_FALLBACK;
+  } catch {
+    return IMPORT_FALLBACK;
+  }
+}
+async function getRates(product, from) {
+  const tariff = `E-1R-${product}-${REGION}`;
+  const url = `${API}/products/${product}/electricity-tariffs/${tariff}/standard-unit-rates/` +
+              `?period_from=${new Date(from).toISOString()}&page_size=1500`;
+  return (await getJSON(url)).results;
+}
+async function liveData(now) {
+  const from = Math.floor(now / HALF) * HALF - 48 * HOUR;
+  const product = await findImportProduct();
+  const [imp, exp] = await Promise.all([getRates(product, from), getRates(EXPORT_PRODUCT, from)]);
+  const all = [...imp, ...exp];
+  if (!all.length) throw new Error("No prices published");
+  // Window: the two latest updates, 48 hours ending at the last published price.
+  const end = Math.max(...all.map(r => Date.parse(r.valid_to)));
+  return {
+    imp: new Map(imp.map(r => [Date.parse(r.valid_from), r.value_inc_vat])),
+    exp: new Map(exp.map(r => [Date.parse(r.valid_from), r.value_exc_vat])),
+    start: end - 48 * HOUR, end,
+  };
+}
+
+// ---------- Chart ----------
+let state = null;
+
+function render() {
+  if (!state) return;
+  const { imp, exp, start, end, now } = state;
+  const svg = $("chart");
+  const W = svg.clientWidth, H = svg.clientHeight;
+  const m = { l: 34, r: 8, t: 24, b: 22 };
+
+  const vals = [...imp.values(), ...exp.values()].filter(v => v != null);
+  const step = 10;
+  const yMin = Math.min(0, Math.floor(Math.min(...vals) / step) * step);
+  const yMax = Math.ceil(Math.max(...vals) / step) * step;
+
+  const x = (t) => m.l + (t - start) / (end - start) * (W - m.l - m.r);
+  const y = (v) => H - m.b - (v - yMin) / (yMax - yMin) * (H - m.t - m.b);
+
+  let s = "";
+  for (let v = yMin; v <= yMax; v += step) {
+    s += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" stroke="var(${v === 0 ? "--axis" : "--grid"})"/>`;
+    s += `<text class="axis" x="${m.l - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  }
+
+  s += `<text class="axis" x="0" y="14">p/kWh</text>`;
+
+  const tickEvery = W < 500 ? 12 * HOUR : 6 * HOUR;
+  for (let t = Math.ceil(start / tickEvery) * tickEvery; t <= end; t += tickEvery) {
+    const label = fmtTime(t);
+    s += `<line x1="${x(t)}" x2="${x(t)}" y1="${m.t}" y2="${H - m.b}" stroke="var(--grid)"/>`;
+    s += `<text class="axis" x="${x(t)}" y="${H - 6}" text-anchor="middle">${label}</text>`;
+  }
+
+  // Day names above the chart, with a strong line at each midnight.
+  const p0 = londonParts(start);
+  for (let d = londonToMs(p0.y, p0.m, p0.d, 0); d < end; ) {
+    const pd = londonParts(d);
+    const next = londonToMs(pd.y, pd.m, pd.d + 1, 0);
+    const xa = x(Math.max(d, start)), xb = x(Math.min(next, end)), w = xb - xa;
+    if (d > start) s += `<line x1="${x(d)}" x2="${x(d)}" y1="${m.t}" y2="${H - m.b}" stroke="var(--text-2)" stroke-width="1.5"/>`;
+    if (w >= 40) {
+      const opts = w >= 130 ? { weekday: "long", day: "numeric", month: "short" } : { weekday: "short", day: "numeric" };
+      const label = new Date(d + 12 * HOUR).toLocaleDateString("en-GB", { timeZone: TZ, ...opts });
+      s += `<text class="day" x="${(xa + xb) / 2}" y="14" text-anchor="middle">${label}</text>`;
+    }
+    d = next;
+  }
+
+  const path = (map) => {
+    let d = "", open = false;
+    for (let t = start; t < end; t += HALF) {
+      const v = map.get(t);
+      if (v == null) { open = false; continue; }
+      d += open ? `V${y(v)}H${x(t + HALF)}` : `M${x(t)} ${y(v)}H${x(t + HALF)}`;
+      open = true;
+    }
+    return d;
+  };
+  s += `<path d="${path(imp)}" fill="none" stroke="var(--import)" stroke-width="2" stroke-linejoin="round"/>`;
+  s += `<path d="${path(exp)}" fill="none" stroke="var(--export)" stroke-width="2" stroke-linejoin="round"/>`;
+
+  if (now >= start && now <= end) {
+    const nx = x(now), right = nx > W - 50;
+    s += `<line x1="${nx}" x2="${nx}" y1="${m.t}" y2="${H - m.b}" stroke="var(--text-2)" stroke-dasharray="4 3"/>`;
+    s += `<text class="axis" x="${nx + (right ? -4 : 4)}" y="${m.t + 10}" text-anchor="${right ? "end" : "start"}">Now</text>`;
+  }
+  s += `<line id="hover" y1="${m.t}" y2="${H - m.b}" stroke="var(--axis)" stroke-width="1" visibility="hidden"/>`;
+  svg.innerHTML = s;
+  state.geo = { x, m, W };
+}
+
+function showTip(clientX) {
+  if (!state?.geo) return;
+  const { imp, exp, start, end, geo } = state;
+  const rect = $("chart").getBoundingClientRect();
+  const px = clientX - rect.left;
+  const t = start + Math.floor((px - geo.m.l) / (geo.W - geo.m.l - geo.m.r) * (end - start) / HALF) * HALF;
+  if (t < start || t >= end) return hideTip();
+  const iv = imp.get(t), ev = exp.get(t);
+  const hl = $("hover");
+  const cx = geo.x(t + HALF / 2);
+  hl.setAttribute("x1", cx); hl.setAttribute("x2", cx); hl.setAttribute("visibility", "visible");
+  const f = (v) => v == null ? "n/a" : `${Math.round(v) || 0}p`;
+  const tip = $("tip");
+  tip.innerHTML = `<b>${fmtDay(t)} ${fmtTime(t)}-${fmtTime(t + HALF)}</b><br>` +
+    `<span style="--c: var(--import)"><i></i>Import ${f(iv)}</span><br>` +
+    `<span style="--c: var(--export)"><i></i>Export ${f(ev)}</span>`;
+  tip.style.display = "block";
+  const tw = tip.offsetWidth;
+  tip.style.left = `${Math.min(Math.max(cx - tw / 2, 0), rect.width - tw)}px`;
+}
+function hideTip() {
+  $("tip").style.display = "none";
+  $("hover")?.setAttribute("visibility", "hidden");
+}
+
+const wrap = $("wrap");
+wrap.addEventListener("pointermove", (e) => showTip(e.clientX));
+wrap.addEventListener("pointerdown", (e) => showTip(e.clientX));
+wrap.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") hideTip(); });
+new ResizeObserver(() => { render(); hideTip(); }).observe(wrap);
+
+// ---------- Start ----------
+async function load(now) {
+  hideTip();
+  $("msg").textContent = "";
+  const data = DEMO ? demoData(now) : await liveData(now);
+  state = { ...data, now };
+  render();
+  // The API gives no publish time. Octopus publishes about 16:00 the day before the last price.
+  const pe = londonParts(state.end - HOUR);
+  const published = londonToMs(pe.y, pe.m, pe.d - 1, 16);
+  const day = new Date(published).toLocaleDateString("en-GB", { timeZone: TZ, weekday: "long", day: "numeric", month: "short" });
+  $("updated").textContent = `Updated ${day}, 16:00`;
+}
+function fail(e) {
+  $("updated").textContent = "Update failed";
+  $("msg").textContent = `Could not load prices. ${e.message}`;
+}
+
+// Reload prices when you come back to the app, so it never shows an old day.
+let lastLoad = 0;
+function refresh() {
+  if (DEMO || Date.now() - lastLoad < 60000) return;
+  lastLoad = Date.now();
+  load(Date.now()).catch(fail);
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(); });
+window.addEventListener("pageshow", (e) => { if (e.persisted) refresh(); });
+
+if (DEMO) {
+  const bar = $("test");
+  bar.style.display = "flex";
+  TESTS.forEach(([label, iso], i) => {
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.onclick = () => {
+      bar.querySelectorAll("button").forEach(x => x.className = "");
+      b.className = "on";
+      load(Date.parse(iso)).catch(fail);
+    };
+    bar.appendChild(b);
+    if (i === 1) b.click();
+  });
+} else {
+  refresh();
+}
+</script>
+</body>
+</html>
