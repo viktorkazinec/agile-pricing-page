@@ -61,12 +61,23 @@
     border: 1px solid var(--axis); background: var(--surface); color: var(--text); cursor: pointer; }
   #test button.on { border-color: var(--import); color: var(--import); }
   [hidden] { display: none !important; }
-  #setup { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column;
-    gap: 6px; padding-top: 4px; }
-  #setup button { font: inherit; text-align: left; padding: 11px 12px; border-radius: 8px;
-    border: 1px solid var(--axis); background: var(--surface); color: var(--text); cursor: pointer; }
-  #setup #locate { border-color: var(--import); color: var(--import); font-weight: 600; margin-bottom: 8px; }
-  #setup button.on { border-color: var(--text); font-weight: 600; }
+  /* Region card: shown over a dimmed, blurred chart until a region is picked. */
+  main { position: relative; }
+  .choosing #legend, .choosing #wrap { filter: blur(5px); opacity: .45; pointer-events: none; user-select: none; }
+  .choosing #sub { visibility: hidden; }
+  #setup { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 1;
+    width: min(320px, calc(100% - 32px)); display: flex; flex-direction: column; gap: 10px;
+    background: var(--surface); border: 1px solid var(--axis); border-radius: 12px; padding: 16px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+  #setup h2 { font-size: 17px; font-weight: 600; margin: 0 0 2px; }
+  #setup p { margin: 0; font-size: 13px; }
+  #locate, #pick { font: inherit; width: 100%; padding: 10px 12px; border-radius: 8px;
+    border: 1px solid var(--axis); background: var(--surface); color: var(--text); }
+  #locate { border-color: var(--import); color: var(--import); font-weight: 600; cursor: pointer; }
+  #pick { font-size: 16px; }  /* 16 px stops iPhone Safari zooming in on the dropdown. */
+  #setup .note { color: var(--text-2); font-size: 12px; margin: -4px 0 4px; }
+  #cancel { font: inherit; font-size: 13px; color: var(--text-2); background: none; border: 0;
+    padding: 2px; text-decoration: underline; cursor: pointer; align-self: center; }
   .axis { fill: var(--text-2); font-size: 11px; }
   .day { fill: var(--text); font-size: 12px; font-weight: 600; }
 </style>
@@ -76,8 +87,13 @@
   <div id="test"></div>
   <h1 id="title">Octopus Agile</h1>
   <div id="sub"><span id="updated">Loading…</span> <button id="change" hidden>Change region</button></div>
-  <section id="setup" hidden>
+  <section id="setup" role="dialog" aria-labelledby="setup-title" hidden>
+    <h2 id="setup-title">Select your region</h2>
     <button id="locate">Use my location</button>
+    <p class="note">Used once to find your region. Not stored.</p>
+    <p id="status" hidden></p>
+    <select id="pick" aria-label="Region"><option value="" disabled>Choose a region…</option></select>
+    <button id="cancel" hidden>Cancel</button>
   </section>
   <div id="legend">
     <span style="--c: var(--import)">Import</span>
@@ -317,11 +333,12 @@ async function load(now) {
   if (r !== region) return;  // The region changed while loading.
   state = { ...data, now };
   render();
-  // The API gives no publish time. Octopus publishes about 16:00 the day before the last price.
+  // The API gives no publish time. Octopus publishes between 16:00 and 20:00 the day before
+  // the last price, so show the day only.
   const pe = londonParts(state.end - HOUR);
-  const published = londonToMs(pe.y, pe.m, pe.d - 1, 16);
+  const published = londonToMs(pe.y, pe.m, pe.d - 1, 12);
   const day = new Date(published).toLocaleDateString("en-GB", { timeZone: TZ, weekday: "long", day: "numeric", month: "short" });
-  $("updated").textContent = `Updated ${day}, 16:00`;
+  $("updated").textContent = `Updated ${day}`;
 }
 function fail(e) {
   $("updated").textContent = "Update failed";
@@ -339,30 +356,70 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 window.addEventListener("pageshow", (e) => { if (e.persisted) refresh(); });
 
 // ---------- Region ----------
-// The region is chosen on the first visit and saved on the phone. "Change region" reopens the choice.
+// The region is chosen on the first visit and saved on the phone. Until then, London prices
+// show behind a blurred card. "Change region" reopens the same card.
+const PREVIEW_REGION = "C";
 function savedRegion() {
   try { const r = localStorage.getItem(REGION_KEY); return REGIONS[r] ? r : null; } catch { return null; }
+}
+let locateRun = 0;  // Bumped when the card closes, so a late location result is ignored.
+function setStatus(text) {
+  $("status").textContent = text;
+  $("status").hidden = !text;
+}
+function openSetup() {
+  hideTip();
+  const saved = savedRegion();
+  document.body.classList.add("choosing");
+  $("legend").setAttribute("aria-hidden", "true");
+  $("wrap").setAttribute("aria-hidden", "true");
+  $("title").textContent = "Octopus Agile";
+  $("pick").value = saved || "";
+  $("cancel").hidden = !saved;
+  $("locate").disabled = false;
+  setStatus("");
+  $("setup").hidden = false;
+}
+function closeSetup() {
+  locateRun++;
+  document.body.classList.remove("choosing");
+  $("legend").removeAttribute("aria-hidden");
+  $("wrap").removeAttribute("aria-hidden");
+  $("setup").hidden = true;
 }
 function useRegion(r) {
   region = r;
   $("title").textContent = `Octopus Agile · ${REGIONS[r]} (${r})`;
-  $("setup").hidden = true;
-  $("legend").hidden = $("wrap").hidden = false;
   $("change").hidden = DEMO;
+  closeSetup();
 }
 function chooseRegion(r) {
   try { localStorage.setItem(REGION_KEY, r); } catch {}
+  const loaded = r === region && state;  // e.g. London picked while the London preview shows
+  useRegion(r);
+  if (loaded) return;
   state = null;
   $("chart").innerHTML = "";
-  useRegion(r);
   $("updated").textContent = "Loading…";
   lastLoad = 0;  // Load now, even if the last load was under a minute ago.
   refresh();
 }
+// Chrome (seen in 158) runs getCurrentPosition's own timeout while the permission prompt is
+// still open, so it failed before the user answered. Pass no timeout; start our own 15 s limit
+// only once permission is granted. Without the Permissions API there is no limit, and the
+// dropdown is always there.
 function position() {
   return new Promise((ok, no) => {
-    if (!navigator.geolocation) return no(new Error("No location"));
-    navigator.geolocation.getCurrentPosition(ok, no, { timeout: 10000, maximumAge: 3600000 });
+    if (!navigator.geolocation) return no({ code: 2 });
+    let timer = null, perm = null;
+    const end = (fn, v) => { clearTimeout(timer); if (perm) perm.onchange = null; fn(v); };
+    const startLimit = () => { timer ??= setTimeout(() => end(no, { code: 3 }), 15000); };
+    navigator.permissions?.query({ name: "geolocation" }).then((p) => {
+      perm = p;
+      if (p.state === "granted") startLimit();
+      p.onchange = () => { if (p.state === "granted") startLimit(); };
+    }).catch(() => {});
+    navigator.geolocation.getCurrentPosition((pos) => end(ok, pos), (e) => end(no, e), { maximumAge: 3600000 });
   });
 }
 // Phone coordinates -> nearest postcode (postcodes.io) -> region (Octopus grid supply point).
@@ -378,39 +435,27 @@ async function detectRegion() {
   if (!REGIONS[r]) throw new Error("No region for this postcode");
   return r;
 }
-// Build the region buttons once, sorted by name.
-const setup = $("setup");
+// Region dropdown, sorted by name.
+const pick = $("pick");
 Object.entries(REGIONS)
   .sort((a, b) => a[1].localeCompare(b[1], "en-GB"))
-  .forEach(([r, name]) => {
-    const b = document.createElement("button");
-    b.textContent = `${name} (${r})`;
-    b.dataset.region = r;
-    b.onclick = () => chooseRegion(r);
-    setup.appendChild(b);
-  });
-const locate = $("locate");
-locate.onclick = async () => {
+  .forEach(([r, name]) => pick.add(new Option(`${name} (${r})`, r)));
+pick.onchange = () => chooseRegion(pick.value);
+$("locate").onclick = async () => {
+  const run = ++locateRun, locate = $("locate");
   locate.disabled = true;
-  $("updated").textContent = "Finding your region…";
+  setStatus("Finding your region…");
   try {
-    chooseRegion(await detectRegion());
-  } catch {
-    $("updated").textContent = "Location did not work. Pick your region below.";
+    const r = await detectRegion();
+    if (run === locateRun) chooseRegion(r);
+  } catch (e) {
+    if (run !== locateRun) return;
+    setStatus(e?.code === 1 ? "Location blocked. Pick from the list." : "Location did not work. Pick from the list.");
+    locate.disabled = false;
   }
-  locate.disabled = false;
 };
-function showSetup() {
-  hideTip();
-  $("title").textContent = "Octopus Agile";
-  $("updated").textContent = "Choose your electricity region.";
-  $("legend").hidden = $("wrap").hidden = $("change").hidden = true;
-  // Mark the current region, so a mistaken tap on "Change region" is one tap to undo.
-  setup.querySelectorAll("button[data-region]").forEach(b => b.classList.toggle("on", b.dataset.region === region));
-  setup.hidden = false;
-  setup.scrollTop = 0;
-}
-$("change").onclick = showSetup;
+$("cancel").onclick = () => useRegion(region);
+$("change").onclick = openSetup;
 
 if (DEMO) {
   useRegion("H");
@@ -431,7 +476,9 @@ if (DEMO) {
   useRegion(savedRegion());
   refresh();
 } else {
-  showSetup();
+  region = PREVIEW_REGION;  // In memory only: nothing is saved until the user picks.
+  openSetup();
+  refresh();
 }
 </script>
 </body>
