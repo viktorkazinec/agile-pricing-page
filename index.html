@@ -39,7 +39,10 @@
   main { max-width: 900px; margin: 0 auto; height: 100dvh; display: flex; flex-direction: column;
     padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)); }
   h1 { font-size: 18px; margin: 0; font-weight: 600; }
-  #updated { color: var(--text-2); font-size: 13px; margin: 2px 0 8px; }
+  #sub { color: var(--text-2); font-size: 13px; margin: 2px 0 8px; }
+  #change { font: inherit; color: inherit; background: none; border: 0; padding: 0;
+    text-decoration: underline; cursor: pointer; }
+  #change::before { content: "· "; display: inline-block; white-space: pre; text-decoration: none; }
   #legend { display: flex; gap: 16px; font-size: 13px; margin-bottom: 4px; }
   #legend span::before { content: ""; display: inline-block; width: 14px; height: 2px;
     vertical-align: middle; margin-right: 6px; background: var(--c); }
@@ -63,6 +66,7 @@
   #setup button { font: inherit; text-align: left; padding: 11px 12px; border-radius: 8px;
     border: 1px solid var(--axis); background: var(--surface); color: var(--text); cursor: pointer; }
   #setup #locate { border-color: var(--import); color: var(--import); font-weight: 600; margin-bottom: 8px; }
+  #setup button.on { border-color: var(--text); font-weight: 600; }
   .axis { fill: var(--text-2); font-size: 11px; }
   .day { fill: var(--text); font-size: 12px; font-weight: 600; }
 </style>
@@ -71,7 +75,7 @@
 <main>
   <div id="test"></div>
   <h1 id="title">Octopus Agile</h1>
-  <div id="updated">Loading…</div>
+  <div id="sub"><span id="updated">Loading…</span> <button id="change" hidden>Change region</button></div>
   <section id="setup" hidden>
     <button id="locate">Use my location</button>
   </section>
@@ -308,7 +312,9 @@ new ResizeObserver(() => { render(); hideTip(); }).observe(wrap);
 async function load(now) {
   hideTip();
   $("msg").textContent = "";
+  const r = region;
   const data = DEMO ? demoData(now) : await liveData(now);
+  if (r !== region) return;  // The region changed while loading.
   state = { ...data, now };
   render();
   // The API gives no publish time. Octopus publishes about 16:00 the day before the last price.
@@ -333,7 +339,7 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 window.addEventListener("pageshow", (e) => { if (e.persisted) refresh(); });
 
 // ---------- Region ----------
-// The region is chosen once, on the first visit, and saved on the phone.
+// The region is chosen on the first visit and saved on the phone. "Change region" reopens the choice.
 function savedRegion() {
   try { const r = localStorage.getItem(REGION_KEY); return REGIONS[r] ? r : null; } catch { return null; }
 }
@@ -342,11 +348,15 @@ function useRegion(r) {
   $("title").textContent = `Octopus Agile · ${REGIONS[r]} (${r})`;
   $("setup").hidden = true;
   $("legend").hidden = $("wrap").hidden = false;
+  $("change").hidden = DEMO;
 }
 function chooseRegion(r) {
   try { localStorage.setItem(REGION_KEY, r); } catch {}
+  state = null;
+  $("chart").innerHTML = "";
   useRegion(r);
   $("updated").textContent = "Loading…";
+  lastLoad = 0;  // Load now, even if the last load was under a minute ago.
   refresh();
 }
 function position() {
@@ -368,31 +378,39 @@ async function detectRegion() {
   if (!REGIONS[r]) throw new Error("No region for this postcode");
   return r;
 }
+// Build the region buttons once, sorted by name.
+const setup = $("setup");
+Object.entries(REGIONS)
+  .sort((a, b) => a[1].localeCompare(b[1], "en-GB"))
+  .forEach(([r, name]) => {
+    const b = document.createElement("button");
+    b.textContent = `${name} (${r})`;
+    b.dataset.region = r;
+    b.onclick = () => chooseRegion(r);
+    setup.appendChild(b);
+  });
+const locate = $("locate");
+locate.onclick = async () => {
+  locate.disabled = true;
+  $("updated").textContent = "Finding your region…";
+  try {
+    chooseRegion(await detectRegion());
+  } catch {
+    $("updated").textContent = "Location did not work. Pick your region below.";
+  }
+  locate.disabled = false;
+};
 function showSetup() {
+  hideTip();
+  $("title").textContent = "Octopus Agile";
   $("updated").textContent = "Choose your electricity region.";
-  $("legend").hidden = $("wrap").hidden = true;
-  const setup = $("setup");
-  Object.entries(REGIONS)
-    .sort((a, b) => a[1].localeCompare(b[1], "en-GB"))
-    .forEach(([r, name]) => {
-      const b = document.createElement("button");
-      b.textContent = `${name} (${r})`;
-      b.onclick = () => chooseRegion(r);
-      setup.appendChild(b);
-    });
-  const locate = $("locate");
-  locate.onclick = async () => {
-    locate.disabled = true;
-    $("updated").textContent = "Finding your region…";
-    try {
-      chooseRegion(await detectRegion());
-    } catch {
-      $("updated").textContent = "Location did not work. Pick your region below.";
-      locate.disabled = false;
-    }
-  };
+  $("legend").hidden = $("wrap").hidden = $("change").hidden = true;
+  // Mark the current region, so a mistaken tap on "Change region" is one tap to undo.
+  setup.querySelectorAll("button[data-region]").forEach(b => b.classList.toggle("on", b.dataset.region === region));
   setup.hidden = false;
+  setup.scrollTop = 0;
 }
+$("change").onclick = showSetup;
 
 if (DEMO) {
   useRegion("H");
