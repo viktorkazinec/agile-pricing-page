@@ -57,6 +57,12 @@
   #test button { font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 6px;
     border: 1px solid var(--axis); background: var(--surface); color: var(--text); cursor: pointer; }
   #test button.on { border-color: var(--import); color: var(--import); }
+  [hidden] { display: none !important; }
+  #setup { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column;
+    gap: 6px; padding-top: 4px; }
+  #setup button { font: inherit; text-align: left; padding: 11px 12px; border-radius: 8px;
+    border: 1px solid var(--axis); background: var(--surface); color: var(--text); cursor: pointer; }
+  #setup #locate { border-color: var(--import); color: var(--import); font-weight: 600; margin-bottom: 8px; }
   .axis { fill: var(--text-2); font-size: 11px; }
   .day { fill: var(--text); font-size: 12px; font-weight: 600; }
 </style>
@@ -64,8 +70,11 @@
 <body>
 <main>
   <div id="test"></div>
-  <h1>Octopus Agile · Southern (H)</h1>
+  <h1 id="title">Octopus Agile</h1>
   <div id="updated">Loading…</div>
+  <section id="setup" hidden>
+    <button id="locate">Use my location</button>
+  </section>
   <div id="legend">
     <span style="--c: var(--import)">Import</span>
     <span style="--c: var(--export)">Export</span>
@@ -78,12 +87,20 @@
 </main>
 
 <script>
-// Agile Pricing Page, version 2
+// Agile Pricing Page, version 3
 // DEMO = true uses made-up prices and shows test buttons. Set it to false for the live page.
 const DEMO = false;
 
 const API = "https://api.octopus.energy/v1";
-const REGION = "H";
+// Region names: from memory, not checked against an Octopus source.
+const REGIONS = {
+  A: "Eastern England", B: "East Midlands", C: "London", D: "Merseyside and North Wales",
+  E: "West Midlands", F: "North East England", G: "North West England", H: "Southern England",
+  J: "South East England", K: "South Wales", L: "South Western England", M: "Yorkshire",
+  N: "South Scotland", P: "North Scotland",
+};
+const REGION_KEY = "agileRegion";
+let region = null;
 const EXPORT_PRODUCT = "AGILE-OUTGOING-19-05-13";
 const IMPORT_FALLBACK = "AGILE-24-10-01";
 const TZ = "Europe/London";
@@ -165,7 +182,7 @@ async function findImportProduct() {
   }
 }
 async function getRates(product, from) {
-  const tariff = `E-1R-${product}-${REGION}`;
+  const tariff = `E-1R-${product}-${region}`;
   const url = `${API}/products/${product}/electricity-tariffs/${tariff}/standard-unit-rates/` +
               `?period_from=${new Date(from).toISOString()}&page_size=1500`;
   return (await getJSON(url)).results;
@@ -308,14 +325,77 @@ function fail(e) {
 // Reload prices when you come back to the app, so it never shows an old day.
 let lastLoad = 0;
 function refresh() {
-  if (DEMO || Date.now() - lastLoad < 60000) return;
+  if (DEMO || !region || Date.now() - lastLoad < 60000) return;
   lastLoad = Date.now();
   load(Date.now()).catch(fail);
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(); });
 window.addEventListener("pageshow", (e) => { if (e.persisted) refresh(); });
 
+// ---------- Region ----------
+// The region is chosen once, on the first visit, and saved on the phone.
+function savedRegion() {
+  try { const r = localStorage.getItem(REGION_KEY); return REGIONS[r] ? r : null; } catch { return null; }
+}
+function useRegion(r) {
+  region = r;
+  $("title").textContent = `Octopus Agile · ${REGIONS[r]} (${r})`;
+  $("setup").hidden = true;
+  $("legend").hidden = $("wrap").hidden = false;
+}
+function chooseRegion(r) {
+  try { localStorage.setItem(REGION_KEY, r); } catch {}
+  useRegion(r);
+  $("updated").textContent = "Loading…";
+  refresh();
+}
+function position() {
+  return new Promise((ok, no) => {
+    if (!navigator.geolocation) return no(new Error("No location"));
+    navigator.geolocation.getCurrentPosition(ok, no, { timeout: 10000, maximumAge: 3600000 });
+  });
+}
+// Phone coordinates -> nearest postcode (postcodes.io) -> region (Octopus grid supply point).
+async function detectRegion() {
+  const { latitude, longitude } = (await position()).coords;
+  // 3 decimals is about 100 m: enough to find a postcode, without sending the exact spot.
+  const pc = await getJSON(`https://api.postcodes.io/postcodes?lon=${longitude.toFixed(3)}` +
+                           `&lat=${latitude.toFixed(3)}&limit=1&radius=2000`);
+  const postcode = pc.result?.[0]?.postcode;
+  if (!postcode) throw new Error("Outside Great Britain");
+  const gsp = await getJSON(`${API}/industry/grid-supply-points/?postcode=${encodeURIComponent(postcode.replace(/\s/g, ""))}`);
+  const r = gsp.results?.[0]?.group_id?.replace(/^_/, "");
+  if (!REGIONS[r]) throw new Error("No region for this postcode");
+  return r;
+}
+function showSetup() {
+  $("updated").textContent = "Choose your electricity region.";
+  $("legend").hidden = $("wrap").hidden = true;
+  const setup = $("setup");
+  Object.entries(REGIONS)
+    .sort((a, b) => a[1].localeCompare(b[1], "en-GB"))
+    .forEach(([r, name]) => {
+      const b = document.createElement("button");
+      b.textContent = `${name} (${r})`;
+      b.onclick = () => chooseRegion(r);
+      setup.appendChild(b);
+    });
+  const locate = $("locate");
+  locate.onclick = async () => {
+    locate.disabled = true;
+    $("updated").textContent = "Finding your region…";
+    try {
+      chooseRegion(await detectRegion());
+    } catch {
+      $("updated").textContent = "Location did not work. Pick your region below.";
+      locate.disabled = false;
+    }
+  };
+  setup.hidden = false;
+}
+
 if (DEMO) {
+  useRegion("H");
   const bar = $("test");
   bar.style.display = "flex";
   TESTS.forEach(([label, iso], i) => {
@@ -329,8 +409,11 @@ if (DEMO) {
     bar.appendChild(b);
     if (i === 1) b.click();
   });
-} else {
+} else if (savedRegion()) {
+  useRegion(savedRegion());
   refresh();
+} else {
+  showSetup();
 }
 </script>
 </body>
